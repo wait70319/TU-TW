@@ -1,0 +1,50 @@
+{
+  "name": "台股戰情監測終端",
+  "short_name": "台股戰情",
+  "description": "台股大盤指數、三大法人買賣超、大盤融資維持率、風險分數儀表與自選股追蹤終端",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#050811",
+  "theme_color": "#050811",
+  "lang": "zh-Hant",
+  "categories": ["finance", "utilities"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192 512x512 any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192 512x512 any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "自選籌碼面",
+      "short_name": "籌碼",
+      "description": "查看自選股三大法人與融資維持率",
+      "url": "./?tab=chips",
+      "icons": [{ "src": "./icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "自選技術線型",
+      "short_name": "技術",
+      "description": "查看自選股均線與 RSI 線型狀態",
+      "url": "./?tab=technical",
+      "icons": [{ "src": "./icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "自選基本面",
+      "short_name": "基本面",
+      "description": "查看本益比、殖利率與營收年增率",
+      "url": "./?tab=fundamental",
+      "icons": [{ "src": "./icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    }
+  ]
+}
