@@ -1,5 +1,5 @@
 // 每次更新網頁核心版面後，將版本號 +1（例如 v2 -> v3）即可通知已安裝用戶更新
-const CACHE_VERSION = "tw-stock-pwa-v3";
+const CACHE_VERSION = "tw-stock-pwa-v4";
 const APP_SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 const CDN_CACHE = `${CACHE_VERSION}-cdn`;
