@@ -218,13 +218,13 @@
     </div>
   </div>
 
-  <!-- 黏性終端導覽列 (含 PWA 安裝鈕、主題切換與項目 ⑥ 22:00 排程倒數) -->
+  <!-- 黏性終端導覽列 (含新版幾何 Logo、PWA 安裝鈕、主題切換與項目 ⑥ 22:00 排程倒數) -->
   <header class="sticky top-0 z-40 border-b border-white/10 bg-slate-950/75 backdrop-blur-xl">
     <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
       <div class="flex items-center gap-3.5">
-        <div class="relative flex h-10 w-10 items-center justify-center rounded-xl text-base font-black text-white shadow-lg"
-             style="background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 0 24px -4px var(--accent-glow);">
-          台
+        <div class="relative flex h-10 w-10 items-center justify-center rounded-xl p-0.5 shadow-lg ring-1 ring-white/15"
+             style="box-shadow: 0 0 24px -4px var(--accent-glow);">
+          <img src="./icon.svg" alt="App Logo" class="h-full w-full rounded-[10px] object-cover" />
           <span class="absolute -right-1 -top-1 flex h-3 w-3">
             <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
             <span class="relative inline-flex h-3 w-3 rounded-full border-2 border-slate-950 bg-emerald-400"></span>
@@ -750,31 +750,74 @@
     let waitingWorker = null;
 
     // =========================================================
-    // 2. PWA 引擎（Service Worker 註冊、安裝提示、離線偵測、iOS PNG 圖示）
+    // 2. PWA 引擎（Service Worker 註冊、安裝提示、離線偵測、無文字幾何 iOS 圖示）
     // =========================================================
     function initPWA() {
-      // 1) 自動繪製 180x180 PNG Data URI 供 iOS 主畫面圖示使用（免手動切圖）
+      // 1) 自動繪製 180x180 純幾何 PNG Data URI 供 iOS 主畫面圖示使用（無中文字）
       try {
         const c = document.createElement("canvas");
         c.width = 180; c.height = 180;
         const g = c.getContext("2d");
+
         const bg = g.createLinearGradient(0, 0, 180, 180);
-        bg.addColorStop(0, "#0f172a");
-        bg.addColorStop(1, "#050811");
+        bg.addColorStop(0, "#111d3a");
+        bg.addColorStop(0.55, "#091024");
+        bg.addColorStop(1, "#040711");
         g.fillStyle = bg;
         g.fillRect(0, 0, 180, 180);
-        const box = g.createLinearGradient(36, 36, 144, 144);
-        box.addColorStop(0, "#3b82f6");
-        box.addColorStop(1, "#8b5cf6");
-        g.fillStyle = box;
+
+        g.strokeStyle = "rgba(148,163,184,0.16)";
+        g.lineWidth = 1.5;
         g.beginPath();
-        g.roundRect(38, 38, 104, 104, 24);
+        g.arc(90, 90, 64, 0, Math.PI * 2);
+        g.stroke();
+
+        const bars = [
+          { x: 47, y: 98, h: 27, c1: "#059669", c2: "#34d399" },
+          { x: 80, y: 84, h: 41, c1: "#2563eb", c2: "#60a5fa" },
+          { x: 113, y: 70, h: 55, c1: "#e11d48", c2: "#fb7185" }
+        ];
+        bars.forEach((b) => {
+          const grad = g.createLinearGradient(0, b.y + b.h, 0, b.y);
+          grad.addColorStop(0, b.c1);
+          grad.addColorStop(1, b.c2);
+          g.fillStyle = grad;
+          g.beginPath();
+          g.roundRect(b.x, b.y, 20, b.h, 6);
+          g.fill();
+        });
+
+        const lineGrad = g.createLinearGradient(47, 85, 130, 47);
+        lineGrad.addColorStop(0, "#38bdf8");
+        lineGrad.addColorStop(0.55, "#a78bfa");
+        lineGrad.addColorStop(1, "#ff4d6d");
+        g.strokeStyle = lineGrad;
+        g.lineWidth = 5.5;
+        g.lineCap = "round";
+        g.lineJoin = "round";
+        g.shadowColor = "rgba(255, 77, 109, 0.55)";
+        g.shadowBlur = 10;
+        g.beginPath();
+        g.moveTo(47, 85);
+        g.lineTo(74, 70);
+        g.lineTo(92, 77);
+        g.lineTo(130, 47);
+        g.stroke();
+
+        g.shadowBlur = 0;
+        g.fillStyle = "rgba(255, 77, 109, 0.3)";
+        g.beginPath();
+        g.arc(130, 47, 9, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = "#ff4d6d";
+        g.beginPath();
+        g.arc(130, 47, 5, 0, Math.PI * 2);
         g.fill();
         g.fillStyle = "#ffffff";
-        g.font = "900 62px 'Noto Sans TC', sans-serif";
-        g.textAlign = "center";
-        g.textBaseline = "middle";
-        g.fillText("台", 90, 94);
+        g.beginPath();
+        g.arc(130, 47, 2.2, 0, Math.PI * 2);
+        g.fill();
+
         document.getElementById("appleTouchIcon").href = c.toDataURL("image/png");
       } catch (e) {}
 
