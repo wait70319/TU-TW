@@ -129,7 +129,6 @@
 
     .pro-card:hover::before { opacity: 1; }
 
-    /* 手機固定左欄背景 */
     .sticky-col {
       position: sticky;
       left: 0;
@@ -164,11 +163,12 @@
       box-shadow: 0 6px 20px -6px var(--accent-glow);
       transition: transform 0.15s ease, filter 0.2s ease, box-shadow 0.2s ease;
     }
-    .btn-accent:hover {
+    .btn-accent:hover:not(:disabled) {
       filter: brightness(1.1);
       box-shadow: 0 8px 26px -4px var(--accent-glow);
     }
-    .btn-accent:active { transform: scale(0.97); }
+    .btn-accent:active:not(:disabled) { transform: scale(0.97); }
+    .btn-accent:disabled { opacity: 0.7; cursor: wait; }
 
     .tab-btn-active {
       background: linear-gradient(135deg, var(--accent), var(--accent-2));
@@ -246,7 +246,7 @@
           </div>
           <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
             <span id="dataSourceBadge" class="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300">
-              ● 參考快照模式
+              ● 初始化中...
             </span>
             <span>資料時間：<strong id="lastUpdatedText" class="font-num text-slate-200">--</strong></span>
           </div>
@@ -288,7 +288,7 @@
           <svg id="syncIcon" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
-          立即同步
+          <span id="manualRefreshLabel">立即同步</span>
         </button>
       </div>
     </div>
@@ -465,7 +465,7 @@
       </div>
     </section>
 
-    <!-- 區塊 ④：自選個股追蹤清單（新增即時連網抓價 ＋ 左側一鍵刪除） -->
+    <!-- 區塊 ④：自選個股追蹤清單 -->
     <section class="pro-card fade-up rounded-2xl p-5" style="animation-delay: 0.22s">
       <div class="flex flex-col justify-between gap-4 border-b border-white/10 pb-4 lg:flex-row lg:items-center">
         <div>
@@ -533,7 +533,6 @@
         </div>
       </div>
 
-      <!-- 個股清單表格 (左側固定欄含刪除鈕，手機免捲動可直接刪除) -->
       <div class="mt-4 overflow-x-auto">
         <table class="w-full min-w-[880px] border-collapse text-left text-xs">
           <thead id="watchlistThead" class="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400"></thead>
@@ -602,7 +601,7 @@
     </section>
 
     <footer class="pt-2 text-center text-[11px] text-slate-500">
-      資料來源整合 FinMind / 證交所 / 櫃買中心公開資訊與每日 22:00 排程快照；本儀表板僅供視覺化研究參考，實際報價以交易所公告為準。
+      資料來源整合 FinMind / Yahoo Finance / 證交所公開資訊與每日 22:00 排程；本儀表板僅供視覺化研究參考，實際報價以交易所公告為準。
     </footer>
   </main>
 
@@ -646,7 +645,7 @@
 
   <script>
     // =========================================================
-    // 1. 內建預設快照資料（加入常見熱門 ETF 快捷備選）
+    // 1. 內建預設快照資料 (離線或首次開啟載入前備用)
     // =========================================================
     const FALLBACK_MARKET_DATA = {
       updatedAt: "2026-12-15 22:00 (快照參考)",
@@ -758,9 +757,14 @@
 
     const STORAGE_KEY_WATCHLIST = "tw_stock_dashboard_watchlist_v1";
     const STORAGE_KEY_CUSTOM_STOCKS = "tw_stock_dashboard_custom_stocks_v1";
+    const STORAGE_KEY_MARKET_CACHE = "tw_stock_dashboard_market_cache_v1";
     const STORAGE_KEY_THEME = "tw_stock_dashboard_theme_v2";
     const THEME_COLORS = { obsidian: "#050811", amber: "#090806", cyber: "#030d10" };
     const FINMIND_ENDPOINT = "https://api.finmindtrade.com/api/v4/data";
+    const CORS_PROXIES = [
+      (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+      (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`
+    ];
 
     let marketData = structuredClone(FALLBACK_MARKET_DATA);
     let currentTab = "chips";
@@ -771,11 +775,383 @@
     let charts = {};
     let deferredInstallPrompt = null;
     let waitingWorker = null;
+    let isGlobalSyncing = false;
     const syncingCodes = new Set();
 
     // =========================================================
-    // 2. 雙引擎即時個股資料抓取器 (FinMind 主引擎 + Yahoo Finance 備援)
-    //    支援：上市、上櫃、一般 ETF、主動式 ETF (自動補 A，如 00982 -> 00982A)
+    // 2. 共用網路抓取引擎 (FinMind CORS 直連 + Yahoo/TWSE 備援)
+    // =========================================================
+    function getPastDateISO(daysAgo) {
+      const d = new Date(Date.now() - daysAgo * 86400000);
+      return d.toISOString().slice(0, 10);
+    }
+
+    function formatTWNow() {
+      const now = new Date();
+      const tw = new Date(now.getTime() + now.getTimezoneOffset() * 60000 + 8 * 3600000);
+      const yyyy = tw.getFullYear();
+      const mm = String(tw.getMonth() + 1).padStart(2, "0");
+      const dd = String(tw.getDate()).padStart(2, "0");
+      const hh = String(tw.getHours()).padStart(2, "0");
+      const mi = String(tw.getMinutes()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+    }
+
+    async function fetchFinMindDataset(dataset, dataId = null, startDate = null) {
+      const params = new URLSearchParams({ dataset });
+      if (dataId) params.set("data_id", dataId);
+      if (startDate) params.set("start_date", startDate);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9500);
+      try {
+        const res = await fetch(`${FINMIND_ENDPOINT}?${params.toString()}`, { signal: ctrl.signal });
+        if (!res.ok) return [];
+        const json = await res.json();
+        return Array.isArray(json.data) ? json.data : [];
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function fetchJSONViaProxies(targetUrl, timeoutMs = 8000) {
+      for (const makeProxy of CORS_PROXIES) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const res = await fetch(makeProxy(targetUrl), { signal: ctrl.signal });
+          if (!res.ok) continue;
+          return await res.json();
+        } catch {
+          continue;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return null;
+    }
+
+    async function fetchYahooChart(symbol, range = "3mo") {
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
+      const json = await fetchJSONViaProxies(url, 8000);
+      const result = json?.chart?.result?.[0];
+      if (!result) return null;
+
+      const timestamps = result.timestamp || [];
+      const rawCloses = result.indicators?.quote?.[0]?.close || [];
+      const rawVolumes = result.indicators?.quote?.[0]?.volume || [];
+      const points = [];
+      for (let i = 0; i < rawCloses.length; i++) {
+        const c = rawCloses[i];
+        if (typeof c === "number" && !isNaN(c) && c > 0) {
+          const d = new Date((timestamps[i] || 0) * 1000 + 8 * 3600000).toISOString().slice(0, 10);
+          points.push({ date: d, close: Number(c.toFixed(2)), volume: Number(rawVolumes[i] || 0) });
+        }
+      }
+      if (points.length === 0) return null;
+
+      const meta = result.meta || {};
+      const last = points[points.length - 1];
+      const prev = points.length >= 2 ? points[points.length - 2] : null;
+      const price = Number((meta.regularMarketPrice || last.close).toFixed(2));
+      const prevClose = prev ? prev.close : Number((meta.chartPreviousClose || price).toFixed(2));
+      const change = Number((price - prevClose).toFixed(2));
+      const changePct = prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0;
+
+      return { meta, points, price, change, changePct, lastDate: last.date };
+    }
+
+    // =========================================================
+    // 3. 大盤 ① ②-A ②-B 瀏覽器直連即時抓取引擎（讓「立即同步」全區更新）
+    // =========================================================
+    async function fetchLiveIndices() {
+      const start = getPastDateISO(65);
+      const taiexDateMap = {};
+      const taiexClosesAll = [];
+      let updatedCount = 0;
+      const nextIndices = structuredClone(marketData.indices);
+
+      // 1) 加權指數 (TAIEX)
+      let taiexRows = await fetchFinMindDataset("TaiwanStockPrice", "TAIEX", start);
+      taiexRows = taiexRows.filter(r => Number(r.close) > 0);
+      if (taiexRows.length > 0) {
+        taiexRows.forEach(r => {
+          const c = Number(r.close);
+          taiexDateMap[r.date] = c;
+          taiexClosesAll.push(c);
+        });
+        const last = taiexRows[taiexRows.length - 1];
+        const prev = taiexRows.length >= 2 ? taiexRows[taiexRows.length - 2] : null;
+        const price = Number(last.close);
+        const change = (last.spread !== undefined && !isNaN(Number(last.spread)))
+          ? Number(last.spread)
+          : (prev ? Number((price - Number(prev.close)).toFixed(2)) : 0);
+        const prevC = prev ? Number(prev.close) : (price - change);
+        const changePct = prevC > 0 ? Number(((change / prevC) * 100).toFixed(2)) : 0;
+        const volYi = Number(last.Trading_money || 0) / 1e8;
+
+        nextIndices[0] = {
+          ...nextIndices[0],
+          price,
+          change: Number(change.toFixed(2)),
+          changePct,
+          volume: volYi > 0 ? `${volYi.toLocaleString("zh-TW", { maximumFractionDigits: 1 })} 億` : nextIndices[0].volume,
+          sparkline: taiexRows.slice(-7).map(r => Number(r.close)),
+          tradeDate: last.date
+        };
+        updatedCount++;
+      } else {
+        const yTaiex = await fetchYahooChart("^TWII", "3mo");
+        if (yTaiex) {
+          yTaiex.points.forEach(p => {
+            taiexDateMap[p.date] = p.close;
+            taiexClosesAll.push(p.close);
+          });
+          nextIndices[0] = {
+            ...nextIndices[0],
+            price: yTaiex.price,
+            change: yTaiex.change,
+            changePct: yTaiex.changePct,
+            sparkline: yTaiex.points.slice(-7).map(p => p.close),
+            tradeDate: yTaiex.lastDate
+          };
+          updatedCount++;
+        }
+      }
+
+      // 2) 櫃買指數 (TPEx / OTC)
+      let tpexRows = await fetchFinMindDataset("TaiwanStockPrice", "TPEx", getPastDateISO(25));
+      tpexRows = tpexRows.filter(r => Number(r.close) > 0);
+      if (tpexRows.length > 0) {
+        const last = tpexRows[tpexRows.length - 1];
+        const prev = tpexRows.length >= 2 ? tpexRows[tpexRows.length - 2] : null;
+        const price = Number(last.close);
+        const change = (last.spread !== undefined && !isNaN(Number(last.spread)))
+          ? Number(last.spread)
+          : (prev ? Number((price - Number(prev.close)).toFixed(2)) : 0);
+        const prevC = prev ? Number(prev.close) : (price - change);
+        const changePct = prevC > 0 ? Number(((change / prevC) * 100).toFixed(2)) : 0;
+        const volYi = Number(last.Trading_money || 0) / 1e8;
+
+        nextIndices[1] = {
+          ...nextIndices[1],
+          price,
+          change: Number(change.toFixed(2)),
+          changePct,
+          volume: volYi > 0 ? `${volYi.toLocaleString("zh-TW", { maximumFractionDigits: 1 })} 億` : nextIndices[1].volume,
+          sparkline: tpexRows.slice(-7).map(r => Number(r.close)),
+          tradeDate: last.date
+        };
+        updatedCount++;
+      } else {
+        const yTpex = await fetchYahooChart("^TWOII", "1mo");
+        if (yTpex) {
+          nextIndices[1] = {
+            ...nextIndices[1],
+            price: yTpex.price,
+            change: yTpex.change,
+            changePct: yTpex.changePct,
+            sparkline: yTpex.points.slice(-7).map(p => p.close),
+            tradeDate: yTpex.lastDate
+          };
+          updatedCount++;
+        }
+      }
+
+      // 3) 台指期夜盤 (TXF After-Hours)
+      let futRows = await fetchFinMindDataset("TaiwanFuturesDaily", "TX", getPastDateISO(18));
+      futRows = futRows.filter(r => /^\d{6}$/.test(String(r.contract_date || "").trim()) && Number(r.close) > 0);
+      if (futRows.length > 0) {
+        const afterRows = futRows.filter(r => r.trading_session === "after_market");
+        const targetRows = afterRows.length > 0 ? afterRows : futRows.filter(r => r.trading_session === "position");
+        const sessionLabel = afterRows.length > 0 ? "TXF 夜盤" : "TXF 近月";
+
+        // 每日取成交量最大（主力近月）契約
+        const byDate = {};
+        targetRows.forEach(r => {
+          const cur = byDate[r.date];
+          if (!cur || Number(r.volume || 0) > Number(cur.volume || 0)) {
+            byDate[r.date] = r;
+          }
+        });
+        const sortedDays = Object.keys(byDate).sort().map(d => byDate[d]);
+        if (sortedDays.length > 0) {
+          const last = sortedDays[sortedDays.length - 1];
+          const prev = sortedDays.length >= 2 ? sortedDays[sortedDays.length - 2] : null;
+          const price = Number(last.close);
+          const change = (last.spread !== undefined && !isNaN(Number(last.spread)))
+            ? Number(last.spread)
+            : (prev ? Number((price - Number(prev.close)).toFixed(2)) : 0);
+          const changePct = (last.spread_per !== undefined && !isNaN(Number(last.spread_per)))
+            ? Number(Number(last.spread_per).toFixed(2))
+            : (prev && Number(prev.close) > 0 ? Number(((change / Number(prev.close)) * 100).toFixed(2)) : 0);
+
+          nextIndices[2] = {
+            ...nextIndices[2],
+            sub: `${sessionLabel} ${last.contract_date}`,
+            price,
+            change: Number(change.toFixed(2)),
+            changePct,
+            volume: `${Number(last.volume || 0).toLocaleString("zh-TW")} 口`,
+            sparkline: sortedDays.slice(-7).map(r => Number(r.close)),
+            tradeDate: last.date
+          };
+          updatedCount++;
+        }
+      }
+
+      return { indices: nextIndices, taiexDateMap, taiexClosesAll, updatedCount };
+    }
+
+    async function fetchLiveInstitutional() {
+      const rows = await fetchFinMindDataset("TaiwanStockTotalInstitutionalInvestors", null, getPastDateISO(22));
+      if (rows.length > 0) {
+        const byDate = {};
+        rows.forEach(r => {
+          if (!byDate[r.date]) {
+            byDate[r.date] = { rawDate: r.date, foreign: 0, trust: 0, dealer: 0, totalExplicit: null };
+          }
+          const diffYi = (Number(r.buy || 0) - Number(r.sell || 0)) / 1e8;
+          if (r.name === "Foreign_Investor" || r.name === "Foreign_Dealer_Self") byDate[r.date].foreign += diffYi;
+          else if (r.name === "Investment_Trust") byDate[r.date].trust += diffYi;
+          else if (r.name === "Dealer_self" || r.name === "Dealer_Hedging") byDate[r.date].dealer += diffYi;
+          else if (r.name === "total") byDate[r.date].totalExplicit = diffYi;
+        });
+
+        const sorted = Object.keys(byDate).sort().map(d => {
+          const x = byDate[d];
+          const foreign = Number(x.foreign.toFixed(2));
+          const trust = Number(x.trust.toFixed(2));
+          const dealer = Number(x.dealer.toFixed(2));
+          const total = x.totalExplicit !== null ? Number(x.totalExplicit.toFixed(2)) : Number((foreign + trust + dealer).toFixed(2));
+          return {
+            rawDate: d,
+            date: `${d.slice(5, 7)}/${d.slice(8, 10)}`,
+            foreign, trust, dealer, total
+          };
+        });
+
+        if (sorted.length > 0) {
+          const last = sorted[sorted.length - 1];
+          return {
+            latestDate: last.date,
+            rawDate: last.rawDate,
+            foreign: last.foreign,
+            trust: last.trust,
+            dealer: last.dealer,
+            total: last.total,
+            history5d: sorted.slice(-5).map(({ date, foreign, trust, dealer }) => ({ date, foreign, trust, dealer }))
+          };
+        }
+      }
+
+      // 備援：透過 Proxy 抓取證交所 BFI82U
+      const bfi = await fetchJSONViaProxies("https://www.twse.com.tw/rwd/zh/fund/BFI82U?response=json", 8000);
+      if (bfi && bfi.stat === "OK" && Array.isArray(bfi.data)) {
+        const parseNum = (v) => Number(String(v || 0).replace(/,/g, "")) || 0;
+        let foreign = 0, trust = 0, dealer = 0, total = 0;
+        bfi.data.forEach(row => {
+          const name = String(row[0] || "");
+          const diffYi = parseNum(row[3]) / 1e8;
+          if (name.includes("外資及陸資")) foreign += diffYi;
+          else if (name.includes("投信")) trust += diffYi;
+          else if (name.includes("自營商")) dealer += diffYi;
+          else if (name.includes("合計")) total = diffYi;
+        });
+        const ds = String(bfi.date || "");
+        const shortDate = ds.length === 8 ? `${ds.slice(4, 6)}/${ds.slice(6, 8)}` : marketData.institutional.latestDate;
+        const hist = structuredClone(marketData.institutional.history5d || []);
+        const entry = { date: shortDate, foreign: Number(foreign.toFixed(1)), trust: Number(trust.toFixed(1)), dealer: Number(dealer.toFixed(1)) };
+        if (!hist.length || hist[hist.length - 1].date !== shortDate) hist.push(entry);
+        else hist[hist.length - 1] = entry;
+        return {
+          latestDate: shortDate,
+          foreign: Number(foreign.toFixed(2)),
+          trust: Number(trust.toFixed(2)),
+          dealer: Number(dealer.toFixed(2)),
+          total: Number((total || (foreign + trust + dealer)).toFixed(2)),
+          history5d: hist.slice(-5)
+        };
+      }
+      return null;
+    }
+
+    async function fetchLiveMargin(taiexDateMap = {}, taiexClosesAll = []) {
+      const rows = await fetchFinMindDataset("TaiwanStockTotalMarginPurchaseShortSale", null, getPastDateISO(32));
+      if (rows.length === 0) return null;
+
+      const byDate = {};
+      rows.forEach(r => {
+        if (!byDate[r.date]) byDate[r.date] = { rawDate: r.date, balance: 0, prevBalance: 0, shortBalance: 0, prevShort: 0 };
+        if (r.name === "MarginPurchaseMoney") {
+          byDate[r.date].balance = Number(r.TodayBalance || 0) / 1e5;     // 仟元 -> 億元
+          byDate[r.date].prevBalance = Number(r.YesBalance || 0) / 1e5;
+        } else if (r.name === "ShortSale") {
+          byDate[r.date].shortBalance = Math.round(Number(r.TodayBalance || 0));
+          byDate[r.date].prevShort = Math.round(Number(r.YesBalance || 0));
+        }
+      });
+
+      const sorted = Object.keys(byDate).sort().map(d => byDate[d]).filter(x => x.balance > 0);
+      if (sorted.length === 0) return null;
+
+      const last = sorted[sorted.length - 1];
+      const recent10 = sorted.slice(-10);
+
+      // 依大盤日報酬與融資增減連動推算近 10 日融資維持率曲線
+      // 基準成本採近 30 日加權均價作為融資平均成本參考（初始維持率 166.67%）
+      const baseAvgTaiex = taiexClosesAll.length >= 10
+        ? taiexClosesAll.slice(-30).reduce((a, b) => a + b, 0) / Math.min(30, taiexClosesAll.length)
+        : 0;
+
+      let prevRatioVal = null;
+      let prevTaiexVal = null;
+      const history = recent10.map((d, idx) => {
+        const shortDate = `${d.rawDate.slice(5, 7)}/${d.rawDate.slice(8, 10)}`;
+        const tClose = taiexDateMap[d.rawDate] || prevTaiexVal;
+        let ratio;
+
+        if (idx === 0) {
+          ratio = (tClose && baseAvgTaiex > 0)
+            ? 166.67 * (tClose / baseAvgTaiex)
+            : (marketData.margin?.ratio || 160.0);
+        } else if (tClose && prevTaiexVal && prevRatioVal) {
+          // 市場融資總市值隨大盤漲跌，新增融資以 166.67% 初始水位納入
+          const prevMoney = d.prevBalance > 0 ? d.prevBalance : d.balance;
+          const deltaM = d.balance - prevMoney;
+          const markedValue = prevRatioVal * prevMoney * (tClose / prevTaiexVal);
+          const adjustedValue = markedValue + (deltaM > 0 ? 166.67 * deltaM : prevRatioVal * deltaM);
+          ratio = d.balance > 0 ? (adjustedValue / d.balance) : prevRatioVal;
+        } else {
+          ratio = prevRatioVal || marketData.margin?.ratio || 160.0;
+        }
+
+        ratio = Number(Math.max(120, Math.min(205, ratio)).toFixed(2));
+        prevRatioVal = ratio;
+        if (tClose) prevTaiexVal = tClose;
+        return { date: shortDate, ratio };
+      });
+
+      const latestRatio = history[history.length - 1]?.ratio ?? marketData.margin.ratio;
+      const prevRatio = history.length >= 2 ? history[history.length - 2].ratio : latestRatio;
+
+      return {
+        latestDate: `${last.rawDate.slice(5, 7)}/${last.rawDate.slice(8, 10)}`,
+        rawDate: last.rawDate,
+        ratio: latestRatio,
+        prevRatio,
+        ratioEstimated: true,
+        balance: Number(last.balance.toFixed(2)),
+        balanceDiff: Number((last.balance - last.prevBalance).toFixed(2)),
+        shortBalance: last.shortBalance,
+        shortDiff: last.shortBalance - last.prevShort,
+        history
+      };
+    }
+
+    // =========================================================
+    // 4. 個股 ④ 雙引擎即時資料抓取器 (FinMind + Yahoo Finance)
     // =========================================================
     function calcMA(closes, n) {
       if (!closes || closes.length === 0) return 0;
@@ -791,16 +1167,14 @@
         if (diff >= 0) gains += diff;
         else losses -= diff;
       }
-      let avgGain = gains / period;
-      let avgLoss = losses / period;
+      let avgGain = gains / period, avgLoss = losses / period;
       for (let i = period + 1; i < closes.length; i++) {
         const diff = closes[i] - closes[i - 1];
         avgGain = (avgGain * (period - 1) + (diff > 0 ? diff : 0)) / period;
         avgLoss = (avgLoss * (period - 1) + (diff < 0 ? -diff : 0)) / period;
       }
       if (avgLoss === 0) return 100.0;
-      const rs = avgGain / avgLoss;
-      return Number((100 - 100 / (1 + rs)).toFixed(1));
+      return Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(1));
     }
 
     function inferTrend(price, ma5, ma20, ma60) {
@@ -810,28 +1184,6 @@
       if (price >= ma60 && price < ma20) return "回測季線";
       if (price < ma60 && price < ma20) return "季線下整理";
       return "區間震盪";
-    }
-
-    function getPastDateISO(daysAgo) {
-      const d = new Date(Date.now() - daysAgo * 86400000);
-      return d.toISOString().slice(0, 10);
-    }
-
-    async function fetchFinMindDataset(dataset, dataId, startDate = null) {
-      const params = new URLSearchParams({ dataset, data_id: dataId });
-      if (startDate) params.set("start_date", startDate);
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 9000);
-      try {
-        const res = await fetch(`${FINMIND_ENDPOINT}?${params.toString()}`, { signal: ctrl.signal });
-        if (!res.ok) return [];
-        const json = await res.json();
-        return Array.isArray(json.data) ? json.data : [];
-      } catch {
-        return [];
-      } finally {
-        clearTimeout(timer);
-      }
     }
 
     async function fetchStockFromFinMind(code) {
@@ -859,11 +1211,9 @@
       const prevClose = prev ? Number(prev.close) : (price - change);
       const changePct = prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0;
 
-      // 名稱
       const infoObj = infoRows.find(r => r.stock_id === code) || infoRows[0];
       const name = infoObj?.stock_name || "";
 
-      // 三大法人最新一個交易日（股 -> 張）
       let foreignNet = 0, trustNet = 0, dealerNet = 0;
       if (instRows.length > 0) {
         const latestInstDate = instRows[instRows.length - 1].date;
@@ -879,14 +1229,12 @@
       dealerNet = Math.round(dealerNet);
       const totalInst = foreignNet + trustNet + dealerNet;
 
-      // 個股融資單日增減（張）
       let marginDiff = 0;
       if (marginRows.length > 0) {
         const lastM = marginRows[marginRows.length - 1];
         marginDiff = Math.round(Number(lastM.MarginPurchaseTodayBalance || 0) - Number(lastM.MarginPurchaseYesterdayBalance || 0));
       }
 
-      // 基本面估值（PE / PB / 殖利率）
       let pe = 0, pb = 0, divYield = 0;
       if (perRows.length > 0) {
         const lastP = perRows[perRows.length - 1];
@@ -899,32 +1247,14 @@
       const ma20 = calcMA(closes, 20);
       const ma60 = calcMA(closes, 60);
       const rsi14 = calcRSI(closes, 14);
-      const closes10d = closes.slice(-10);
 
       return {
-        code,
-        name,
-        price,
-        change: Number(change.toFixed(2)),
-        changePct,
-        pe,
-        pb,
-        yield: divYield,
-        revYoY: 0,
-        eps: 0,
-        roe: 0,
-        foreignNet,
-        trustNet,
-        dealerNet,
-        totalInst,
-        marginDiff,
-        stockMarginRatio: 0,
-        ma5,
-        ma20,
-        ma60,
-        rsi14,
+        code, name, price, change: Number(change.toFixed(2)), changePct,
+        pe, pb, yield: divYield, revYoY: 0, eps: 0, roe: 0,
+        foreignNet, trustNet, dealerNet, totalInst, marginDiff, stockMarginRatio: 0,
+        ma5, ma20, ma60, rsi14,
         trend: inferTrend(price, ma5, ma20, ma60),
-        closes10d,
+        closes10d: closes.slice(-10),
         lastTradeDate: last.date,
         liveSyncedAt: Date.now(),
         source: "FinMind"
@@ -932,77 +1262,37 @@
     }
 
     async function fetchStockFromYahooFallback(code) {
-      const suffixes = [".TW", ".TWO"];
-      const proxies = [
-        (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
-        (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`
-      ];
-
-      for (const sfx of suffixes) {
-        const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${code}${sfx}?range=4mo&interval=1d`;
-        for (const makeProxy of proxies) {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 7500);
-          try {
-            const res = await fetch(makeProxy(targetUrl), { signal: ctrl.signal });
-            if (!res.ok) continue;
-            const json = await res.json();
-            const result = json?.chart?.result?.[0];
-            const rawCloses = result?.indicators?.quote?.[0]?.close || [];
-            const closes = rawCloses.filter(v => typeof v === "number" && !isNaN(v) && v > 0).map(v => Number(v.toFixed(2)));
-            if (closes.length === 0) continue;
-
-            const meta = result.meta || {};
-            const price = Number((meta.regularMarketPrice || closes[closes.length - 1]).toFixed(2));
-            const prevClose = closes.length >= 2 ? closes[closes.length - 2] : price;
-            const change = Number((price - prevClose).toFixed(2));
-            const changePct = prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0;
-
-            const ma5 = calcMA(closes, 5);
-            const ma20 = calcMA(closes, 20);
-            const ma60 = calcMA(closes, 60);
-            const rsi14 = calcRSI(closes, 14);
-
-            return {
-              code,
-              name: meta.shortName || meta.longName || "",
-              price,
-              change,
-              changePct,
-              pe: 0, pb: 0, yield: 0, revYoY: 0, eps: 0, roe: 0,
-              foreignNet: 0, trustNet: 0, dealerNet: 0, totalInst: 0, marginDiff: 0, stockMarginRatio: 0,
-              ma5, ma20, ma60, rsi14,
-              trend: inferTrend(price, ma5, ma20, ma60),
-              closes10d: closes.slice(-10),
-              liveSyncedAt: Date.now(),
-              source: "Yahoo"
-            };
-          } catch {
-            continue;
-          } finally {
-            clearTimeout(timer);
-          }
-        }
+      for (const sfx of [".TW", ".TWO"]) {
+        const y = await fetchYahooChart(`${code}${sfx}`, "4mo");
+        if (!y) continue;
+        const closes = y.points.map(p => p.close);
+        const ma5 = calcMA(closes, 5), ma20 = calcMA(closes, 20), ma60 = calcMA(closes, 60);
+        return {
+          code,
+          name: y.meta?.shortName || y.meta?.longName || "",
+          price: y.price, change: y.change, changePct: y.changePct,
+          pe: 0, pb: 0, yield: 0, revYoY: 0, eps: 0, roe: 0,
+          foreignNet: 0, trustNet: 0, dealerNet: 0, totalInst: 0, marginDiff: 0, stockMarginRatio: 0,
+          ma5, ma20, ma60, rsi14: calcRSI(closes, 14),
+          trend: inferTrend(y.price, ma5, ma20, ma60),
+          closes10d: closes.slice(-10),
+          lastTradeDate: y.lastDate,
+          liveSyncedAt: Date.now(),
+          source: "Yahoo"
+        };
       }
       return null;
     }
 
-    // 智慧解析並抓取單一標的（含主動式 ETF 自動補 A 嘗試）
     async function fetchLiveStockQuote(inputCode) {
       const candidates = [inputCode];
-      // 若為 5 碼數字且以 00 開頭（如 00982、00992、00981），自動加上主動式 ETF A 與債券 B 備選
       if (/^00\d{3}$/.test(inputCode)) {
         candidates.push(`${inputCode}A`, `${inputCode}B`);
       }
-
       for (const candidate of candidates) {
         let data = await fetchStockFromFinMind(candidate);
-        if (!data) {
-          data = await fetchStockFromYahooFallback(candidate);
-        }
-        if (data) {
-          return { resolvedCode: candidate, data };
-        }
+        if (!data) data = await fetchStockFromYahooFallback(candidate);
+        if (data) return { resolvedCode: candidate, data };
       }
       return null;
     }
@@ -1026,7 +1316,6 @@
       }
     }
 
-    // 同步單一自選股（支援自動修正 00992 -> 00992A）
     async function syncSingleStock(code, preferredName = "", silent = false) {
       if (!navigator.onLine) {
         if (!silent) showToast("目前處於離線狀態，無法連網抓取報價", "warn");
@@ -1045,11 +1334,9 @@
           const customMap = getCustomStocks();
           const prev = getStockInfo(code) || {};
           customMap[code] = {
-            ...prev,
-            code,
+            ...prev, code,
             name: preferredName || prev.name || `查無代號 ${code}`,
-            fetchFailed: true,
-            trend: "查無資料(請確認代號)"
+            fetchFailed: true, trend: "查無資料(請確認代號)"
           };
           saveCustomStocks(customMap);
           updateLiveSyncPill();
@@ -1061,12 +1348,8 @@
         const { resolvedCode, data } = res;
         const customMap = getCustomStocks();
         const existing = getStockInfo(resolvedCode) || getStockInfo(code) || {};
-
-        // 合併既有資料（保留原內建股已有的 eps/roe/revYoY/stockMarginRatio 等欄位）
         const merged = {
-          ...existing,
-          ...data,
-          code: resolvedCode,
+          ...existing, ...data, code: resolvedCode,
           name: preferredName || data.name || (existing.name && !existing.name.startsWith("自選股 ") ? existing.name : resolvedCode),
           pe: data.pe || existing.pe || 0,
           pb: data.pb || existing.pb || 0,
@@ -1080,15 +1363,13 @@
 
         customMap[resolvedCode] = merged;
 
-        // 若系統自動修正代號（例如 00992 -> 00992A），同步替換自選清單中的代號並移除舊假資料
         if (resolvedCode !== code) {
           delete customMap[code];
           let list = getWatchlist();
           const idx = list.indexOf(code);
           if (idx !== -1) {
             list[idx] = resolvedCode;
-            list = [...new Set(list)];
-            saveWatchlist(list);
+            saveWatchlist([...new Set(list)]);
           }
           if (selectedStockCode === code) selectedStockCode = resolvedCode;
           showToast(`自動對應正確代號：${code} → ${resolvedCode} ${merged.name}`, "success");
@@ -1110,38 +1391,35 @@
       }
     }
 
-    // 自動修復清單中所有假資料或過期自選股
-    async function syncWatchlistStocks(forceAll = false) {
-      if (!navigator.onLine) return;
+    async function syncWatchlistStocks(forceAll = false, showSummaryToast = true) {
+      if (!navigator.onLine) return 0;
       const list = getWatchlist();
       const staleMs = 6 * 3600 * 1000;
       const targets = list.filter((code) => {
         const s = getStockInfo(code);
         if (forceAll) return true;
         if (!s || isPlaceholderStock(s)) return true;
-        // 非內建快照的個股若超過 6 小時未同步也自動更新
         if (!marketData.stockDatabase[code] && (!s.liveSyncedAt || Date.now() - s.liveSyncedAt > staleMs)) return true;
         return false;
       });
 
-      if (targets.length === 0) {
-        if (forceAll) showToast("目前自選清單皆為最新資料", "info");
-        return;
-      }
+      if (targets.length === 0) return 0;
 
-      if (forceAll) showToast(`開始同步 ${targets.length} 檔自選股真實行情...`, "info");
-
-      // 一次最多併發 2 檔，避免觸發免費 API 頻率限制
+      let okCount = 0;
       const chunkSize = 2;
       for (let i = 0; i < targets.length; i += chunkSize) {
         const batch = targets.slice(i, i + chunkSize);
-        await Promise.all(batch.map(code => syncSingleStock(code, "", !forceAll)));
+        const results = await Promise.all(batch.map(code => syncSingleStock(code, "", true)));
+        okCount += results.filter(Boolean).length;
       }
-      if (forceAll) showToast("自選股報價與 10 日走勢已全數同步完成", "success");
+      if (forceAll && showSummaryToast) {
+        showToast(`自選股同步完成（成功更新 ${okCount}/${targets.length} 檔）`, "success");
+      }
+      return okCount;
     }
 
     // =========================================================
-    // 3. PWA 引擎（Service Worker、安裝提示、無文字幾何 iOS 圖示）
+    // 5. PWA 引擎
     // =========================================================
     function initPWA() {
       try {
@@ -1216,8 +1494,8 @@
       };
       window.addEventListener("online", () => {
         updateOnlineUI();
-        showToast("網路已恢復，自動同步最新行情", "success");
-        loadMarketData(false);
+        showToast("網路已恢復，自動同步全區最新行情", "success");
+        loadMarketData(true);
       });
       window.addEventListener("offline", () => {
         updateOnlineUI();
@@ -1299,7 +1577,7 @@
     }
 
     // =========================================================
-    // 4. 工具函式與視覺輔助
+    // 6. 工具函式與本地快取
     // =========================================================
     const escapeHtml = (str) => String(str ?? "").replace(/[&<>"']/g, (m) => (
       { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]
@@ -1336,7 +1614,7 @@
         el.style.opacity = "0";
         el.style.transform = "translateY(8px)";
         setTimeout(() => el.remove(), 260);
-      }, 3000);
+      }, 3200);
     }
 
     function animateNumber(el, target, duration = 700, formatter = (v) => Math.round(v)) {
@@ -1379,6 +1657,24 @@
       });
     }
 
+    function getMarketCache() {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY_MARKET_CACHE)); }
+      catch { return null; }
+    }
+
+    function saveMarketCache(data) {
+      try {
+        localStorage.setItem(STORAGE_KEY_MARKET_CACHE, JSON.stringify({
+          updatedAt: data.updatedAt,
+          sourceMode: data.sourceMode,
+          indices: data.indices,
+          institutional: data.institutional,
+          margin: data.margin,
+          liveMarketSyncedAt: Date.now()
+        }));
+      } catch {}
+    }
+
     function getWatchlist() {
       try {
         const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_WATCHLIST));
@@ -1394,7 +1690,6 @@
     }
     const saveCustomStocks = (map) => localStorage.setItem(STORAGE_KEY_CUSTOM_STOCKS, JSON.stringify(map));
 
-    // 優先讀取剛連網同步過的新鮮資料，否則讀取內建資料庫
     function getStockInfo(code) {
       const custom = getCustomStocks();
       if (custom[code] && custom[code].liveSyncedAt) return custom[code];
@@ -1433,7 +1728,7 @@
     }
 
     // =========================================================
-    // 5. 跑馬燈與大盤指數渲染
+    // 7. 渲染區塊 ① ② ③ ④
     // =========================================================
     function renderTicker(riskScore) {
       const inst = marketData.institutional;
@@ -1465,8 +1760,9 @@
         const isUp = idx.change >= 0;
         const badgeStyle = isUp ? "pill-up" : "pill-down";
         const strokeColor = isUp ? "#ff4d6d" : "#10d48e";
-        const minV = Math.min(...idx.sparkline);
-        const maxV = Math.max(...idx.sparkline);
+        const sparkArr = Array.isArray(idx.sparkline) && idx.sparkline.length ? idx.sparkline : [idx.price];
+        const minV = Math.min(...sparkArr);
+        const maxV = Math.max(...sparkArr);
         const posPct = maxV === minV ? 50 : Math.min(100, Math.max(0, ((idx.price - minV) / (maxV - minV)) * 100));
 
         const card = document.createElement("div");
@@ -1490,7 +1786,9 @@
             <span class="font-num font-bold ${colorClass(idx.change)}">
               ${isUp ? "▲" : "▼"} ${Math.abs(idx.change).toFixed(2)} 點
             </span>
-            <span class="font-num text-[11px] text-slate-400">成交量 <strong class="text-slate-200">${escapeHtml(idx.volume)}</strong></span>
+            <span class="font-num text-[11px] text-slate-400">
+              ${idx.tradeDate ? `${idx.tradeDate.slice(5)}｜` : ""}量 <strong class="text-slate-200">${escapeHtml(idx.volume)}</strong>
+            </span>
           </div>
           <div class="mt-3 h-14 w-full">
             <canvas id="spark-${idx.id}"></canvas>
@@ -1515,12 +1813,12 @@
         charts[`spark-${idx.id}`] = new Chart(ctx, {
           type: "line",
           data: {
-            labels: idx.sparkline.map((_, i) => `T-${idx.sparkline.length - 1 - i}`),
+            labels: sparkArr.map((_, i) => `T-${sparkArr.length - 1 - i}`),
             datasets: [{
-              data: idx.sparkline,
+              data: sparkArr,
               borderColor: strokeColor,
               borderWidth: 2.2,
-              pointRadius: idx.sparkline.map((_, i) => (i === idx.sparkline.length - 1 ? 3.5 : 0)),
+              pointRadius: sparkArr.map((_, i) => (i === sparkArr.length - 1 ? 3.5 : 0)),
               pointBackgroundColor: "#ffffff",
               pointBorderColor: strokeColor,
               pointBorderWidth: 2,
@@ -1550,9 +1848,6 @@
       bindCardSpotlights();
     }
 
-    // =========================================================
-    // 6. 大盤風險分數儀表
-    // =========================================================
     function initGaugeTicks() {
       const g = document.getElementById("gaugeTicks");
       if (g.childElementCount > 0) return;
@@ -1599,11 +1894,11 @@
       if (totalScore >= 75) {
         level = "高風險警戒";
         badgeClass = "border-rose-500/50 bg-rose-500/15 text-rose-300";
-        summary = `融資維持率降至 ${marginRatio.toFixed(2)}%，且近 5 日三大法人累積賣超 ${Math.abs(inst5dTotal).toFixed(0)} 億，短線多殺多與追繳壓力偏高，建議嚴控槓桿與保留現金水位。`;
+        summary = `融資維持率位於 ${marginRatio.toFixed(2)}%，且近 5 日三大法人累積${inst5dTotal >= 0 ? "買超" : "賣超"} ${Math.abs(inst5dTotal).toFixed(0)} 億，短線波動與追繳壓力偏高，建議嚴控槓桿與保留現金水位。`;
       } else if (totalScore >= 55) {
         level = "偏高注意";
         badgeClass = "border-amber-400/50 bg-amber-500/15 text-amber-300";
-        summary = `市場籌碼轉趨保守，建議觀察外資賣壓是否收斂，並留意大盤融資維持率能否重返 155% 安全區。`;
+        summary = `市場籌碼轉趨保守，建議觀察外資賣壓是否收斂，並留意大盤融資維持率能否重返 155% 以上安全區。`;
       } else if (totalScore >= 35) {
         level = "中性震盪";
         badgeClass = "border-sky-400/40 bg-sky-500/15 text-sky-300";
@@ -1670,9 +1965,6 @@
       return risk.totalScore;
     }
 
-    // =========================================================
-    // 7. 三大法人買賣超與融資維持率
-    // =========================================================
     function setInstChartMode(stacked) {
       instStacked = stacked;
       document.getElementById("instModeGrouped").className = !stacked
@@ -1687,10 +1979,10 @@
     function renderInstitutional() {
       const inst = marketData.institutional;
       const cards = [
-        { label: "外資買賣超", val: inst.foreign, dot: "#38bdf8" },
-        { label: "投信買賣超", val: inst.trust, dot: "#c084fc" },
-        { label: "自營商買賣超", val: inst.dealer, dot: "#fbbf24" },
-        { label: "三大法人合計", val: inst.total, dot: "#ffffff", highlight: true }
+        { label: `外資 (${inst.latestDate})`, val: inst.foreign, dot: "#38bdf8" },
+        { label: `投信 (${inst.latestDate})`, val: inst.trust, dot: "#c084fc" },
+        { label: `自營商 (${inst.latestDate})`, val: inst.dealer, dot: "#fbbf24" },
+        { label: `三大法人合計`, val: inst.total, dot: "#ffffff", highlight: true }
       ];
 
       document.getElementById("instSummaryCards").innerHTML = cards.map(c => `
@@ -1791,7 +2083,8 @@
     function renderMargin() {
       const m = marketData.margin;
       const ratioDelta = m.ratio - m.prevRatio;
-      document.getElementById("marginDateLabel").textContent = `資料日 ${m.latestDate}`;
+      document.getElementById("marginDateLabel").textContent =
+        `資料日 ${m.latestDate}${m.ratioEstimated ? " (即時推算)" : ""}`;
       animateNumber(document.getElementById("marginRatioValue"), m.ratio, 800, v => `${v.toFixed(2)}%`);
 
       const deltaEl = document.getElementById("marginRatioDelta");
@@ -1877,7 +2170,7 @@
     }
 
     // =========================================================
-    // 8. 項目 ④：自選清單（左側一鍵刪除 + 即時抓價 + 三頁籤切換）
+    // 8. 項目 ④：自選清單
     // =========================================================
     function switchTab(tab) {
       if (!["fundamental", "chips", "technical"].includes(tab)) tab = "chips";
@@ -1935,22 +2228,19 @@
 
       const list = getWatchlist();
       if (list.includes(code)) {
-        showToast(`代號 ${code} 已在自選中，立即為你重新更新報價`, "info");
+        showToast(`代號 ${code} 已在自選中，立即重新更新報價`, "info");
         await syncSingleStock(code, rawName.trim(), false);
         return;
       }
 
-      // 先加入清單並顯示「同步中」，再立即連網抓真實價格與走勢
       if (!getStockInfo(code)) {
         const customMap = getCustomStocks();
         customMap[code] = {
-          code,
-          name: rawName.trim() || "讀取名稱中...",
+          code, name: rawName.trim() || "讀取名稱中...",
           price: 0, change: 0, changePct: 0,
           pe: 0, pb: 0, yield: 0, revYoY: 0, eps: 0, roe: 0,
           foreignNet: 0, trustNet: 0, dealerNet: 0, totalInst: 0, marginDiff: 0, stockMarginRatio: 0,
-          ma5: 0, ma20: 0, ma60: 0, rsi14: 50, trend: "同步中...",
-          closes10d: []
+          ma5: 0, ma20: 0, ma60: 0, rsi14: 50, trend: "同步中...", closes10d: []
         };
         saveCustomStocks(customMap);
       }
@@ -1961,24 +2251,18 @@
       document.getElementById("addStockNameInput").value = "";
       renderWatchlist();
       renderQuickAddButtons();
-
-      // 立即向 FinMind / Yahoo Finance 抓取真實收盤價、10 日走勢、均線與法人籌碼
       await syncSingleStock(code, rawName.trim(), false);
     }
 
     function removeStockFromWatchlist(event, code) {
       if (event) event.stopPropagation();
       const s = getStockInfo(code);
-      const list = getWatchlist().filter(c => c !== code);
-      saveWatchlist(list);
-
-      // 同步清掉該檔本地自訂暫存，避免殘留舊資料
+      saveWatchlist(getWatchlist().filter(c => c !== code));
       const customMap = getCustomStocks();
       if (customMap[code]) {
         delete customMap[code];
         saveCustomStocks(customMap);
       }
-
       if (selectedStockCode === code) {
         document.getElementById("stockDetailSection").classList.add("hidden");
         selectedStockCode = null;
@@ -2023,14 +2307,11 @@
         </tr>
       `;
 
-      let rows = rawList.map(code => {
-        const info = getStockInfo(code);
-        return info || {
-          code, name: "讀取中...", price: 0, change: 0, changePct: 0,
-          pe: 0, pb: 0, yield: 0, revYoY: 0, eps: 0, roe: 0,
-          foreignNet: 0, trustNet: 0, dealerNet: 0, totalInst: 0, marginDiff: 0, stockMarginRatio: 0,
-          ma5: 0, ma20: 0, ma60: 0, rsi14: 50, trend: "同步中...", closes10d: []
-        };
+      let rows = rawList.map(code => getStockInfo(code) || {
+        code, name: "讀取中...", price: 0, change: 0, changePct: 0,
+        pe: 0, pb: 0, yield: 0, revYoY: 0, eps: 0, roe: 0,
+        foreignNet: 0, trustNet: 0, dealerNet: 0, totalInst: 0, marginDiff: 0, stockMarginRatio: 0,
+        ma5: 0, ma20: 0, ma60: 0, rsi14: 50, trend: "同步中...", closes10d: []
       });
 
       if (filterKeyword.trim()) {
@@ -2242,34 +2523,9 @@
     }
 
     // =========================================================
-    // 9. 項目 ⑥：每日 22:00 自動同步與倒數
+    // 9. 全區總同步控制（同時更新 ① 大盤 ② 法人/融資 ③ 風險 ④ 自選股）
     // =========================================================
-    async function loadMarketData(isManual = false) {
-      const badge = document.getElementById("dataSourceBadge");
-      const syncIcon = document.getElementById("syncIcon");
-      if (isManual) syncIcon.classList.add("animate-spin");
-
-      try {
-        const res = await fetch(`./data/market_data.json?t=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) throw new Error("JSON not found");
-        const json = await res.json();
-        marketData = {
-          ...FALLBACK_MARKET_DATA,
-          ...json,
-          stockDatabase: { ...FALLBACK_MARKET_DATA.stockDatabase, ...(json.stockDatabase || {}) }
-        };
-        badge.textContent = "● 已連線每日 22:00 排程檔";
-        badge.className = "inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-emerald-300";
-        if (isManual) showToast("已同步最新盤後資料與自選行情", "success");
-      } catch (err) {
-        marketData = structuredClone(FALLBACK_MARKET_DATA);
-        badge.textContent = "● 參考快照＋自選即時抓價";
-        badge.className = "inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/10 px-2 py-0.5 text-sky-300";
-        if (isManual) showToast("正在同步自選股真實行情...", "info");
-      } finally {
-        setTimeout(() => syncIcon.classList.remove("animate-spin"), 450);
-      }
-
+    function renderAllDashboardSections() {
       document.getElementById("lastUpdatedText").textContent = marketData.updatedAt;
       renderIndices();
       const score = renderRiskGauge();
@@ -2279,9 +2535,126 @@
       renderWatchlist();
       renderQuickAddButtons();
       if (selectedStockCode) openStockDetail(selectedStockCode);
+    }
 
-      // 自動修復舊假資料 (如 100 元) 或手動觸發全部自選即時更新
-      syncWatchlistStocks(isManual);
+    async function loadMarketData(isManual = false) {
+      if (isGlobalSyncing) return;
+      isGlobalSyncing = true;
+
+      const badge = document.getElementById("dataSourceBadge");
+      const btn = document.getElementById("manualRefreshBtn");
+      const btnLabel = document.getElementById("manualRefreshLabel");
+      const syncIcon = document.getElementById("syncIcon");
+
+      btn.disabled = true;
+      btnLabel.textContent = "同步中...";
+      syncIcon.classList.add("animate-spin");
+
+      // 先載入本地快取，讓畫面立即顯示上次同步結果而不是空白
+      const localCache = getMarketCache();
+      if (localCache) {
+        marketData = {
+          ...marketData,
+          updatedAt: localCache.updatedAt || marketData.updatedAt,
+          sourceMode: localCache.sourceMode || marketData.sourceMode,
+          indices: localCache.indices || marketData.indices,
+          institutional: localCache.institutional || marketData.institutional,
+          margin: localCache.margin || marketData.margin
+        };
+      }
+
+      // 步驟 1：嘗試讀取排程檔 data/market_data.json
+      let hasRemoteJson = false;
+      try {
+        const res = await fetch(`./data/market_data.json?t=${Date.now()}`, { cache: "no-store" });
+        if (res.ok) {
+          const json = await res.json();
+          marketData = {
+            ...marketData,
+            ...json,
+            stockDatabase: { ...FALLBACK_MARKET_DATA.stockDatabase, ...(json.stockDatabase || {}) }
+          };
+          hasRemoteJson = true;
+        }
+      } catch {}
+
+      // 先立即渲染一次讓使用者看到基礎畫面
+      renderAllDashboardSections();
+
+      // 步驟 2：只要按了「立即同步」或尚未有最新連線快取，直接全區連網抓取 ① ② ③ ④
+      const cacheStale = !localCache?.liveMarketSyncedAt || (Date.now() - localCache.liveMarketSyncedAt > 30 * 60 * 1000);
+      const shouldFetchLiveMarket = navigator.onLine && (isManual || !hasRemoteJson || cacheStale);
+
+      const updatedSections = [];
+      if (shouldFetchLiveMarket) {
+        badge.textContent = "● 全區即時同步中 (①②③④)...";
+        badge.className = "inline-flex items-center gap-1 rounded-full border border-blue-400/40 bg-blue-500/15 px-2 py-0.5 text-blue-200";
+        if (isManual) showToast("正在同步 ①大盤指數、②法人/融資、③風險分數、④自選股...", "info");
+
+        try {
+          // 併發抓取 ① 大盤指數 & ②-A 三大法人
+          const [idxRes, instRes] = await Promise.all([
+            fetchLiveIndices(),
+            fetchLiveInstitutional()
+          ]);
+
+          if (idxRes && idxRes.updatedCount > 0) {
+            marketData.indices = idxRes.indices;
+            updatedSections.push("①大盤指數");
+          }
+
+          if (instRes) {
+            marketData.institutional = instRes;
+            updatedSections.push("②三大法人");
+          }
+
+          // ②-B 大盤融資餘額與維持率（帶入剛抓到的加權日線推算最新維持率）
+          const marginRes = await fetchLiveMargin(idxRes?.taiexDateMap || {}, idxRes?.taiexClosesAll || []);
+          if (marginRes) {
+            // 若遠端 JSON 已有同日官方維持率則優先保留官方數字
+            if (hasRemoteJson && marketData.margin?.latestDate === marginRes.latestDate && !marketData.margin?.ratioEstimated) {
+              marketData.margin = { ...marginRes, ratio: marketData.margin.ratio, prevRatio: marketData.margin.prevRatio, ratioEstimated: false };
+            } else {
+              marketData.margin = marginRes;
+            }
+            updatedSections.push("②融資維持率");
+          }
+
+          if (updatedSections.length > 0) {
+            marketData.updatedAt = `${formatTWNow()} (即時連線)`;
+            marketData.sourceMode = "live";
+            saveMarketCache(marketData);
+            updatedSections.push("③風險分數");
+            renderAllDashboardSections();
+          }
+        } catch {}
+      }
+
+      // 步驟 3：同步 ④ 自選股清單
+      const stockSynced = await syncWatchlistStocks(isManual, false);
+      if (stockSynced > 0) updatedSections.push(`④自選股(${stockSynced}檔)`);
+
+      // 更新頂部狀態徽章
+      if (updatedSections.length > 0 || marketData.sourceMode === "live") {
+        badge.textContent = hasRemoteJson ? "● 排程＋即時同步已連線" : "● 全區即時連線已同步";
+        badge.className = "inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-emerald-300";
+      } else {
+        badge.textContent = "● 參考快照模式";
+        badge.className = "inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-amber-300";
+      }
+
+      if (isManual) {
+        if (updatedSections.length > 0) {
+          showToast(`同步完成：${updatedSections.join("・")}`, "success");
+        } else {
+          showToast("目前無法連上外部行情源，請確認網路連線後重試", "warn");
+        }
+      }
+
+      btn.disabled = false;
+      btnLabel.textContent = "立即同步";
+      syncIcon.classList.remove("animate-spin");
+      isGlobalSyncing = false;
     }
 
     function startDaily22Countdown() {
@@ -2302,7 +2675,7 @@
           const todayKey = twNow.toISOString().slice(0, 10);
           if (twNow.getHours() === 22 && twNow.getMinutes() === 0 && lastTriggeredDate !== todayKey) {
             lastTriggeredDate = todayKey;
-            showToast("已達每日 22:00，自動執行盤後資料同步！", "success");
+            showToast("已達每日 22:00，自動執行全區盤後資料同步！", "success");
             loadMarketData(true);
           }
           target.setDate(target.getDate() + 1);
@@ -2333,7 +2706,7 @@
     document.getElementById("addStockInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") addStockToWatchlist(e.target.value, document.getElementById("addStockNameInput").value);
     });
-    document.getElementById("syncAllWatchlistBtn").addEventListener("click", () => syncWatchlistStocks(true));
+    document.getElementById("syncAllWatchlistBtn").addEventListener("click", () => syncWatchlistStocks(true, true));
     document.getElementById("filterStockInput").addEventListener("input", (e) => {
       filterKeyword = e.target.value;
       renderWatchlist();
